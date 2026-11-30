@@ -1,0 +1,25 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "pinDigests": true,
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "nfpm version installed by CI",
+      "managerFilePatterns": ["/^contrib/scripts/install-nfpm\\.sh$/"],
+      "matchStrings": ["NFPM_VERSION:-(?<currentValue>[0-9][^}\"]*)"],
+      "depNameTemplate": "goreleaser/nfpm",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Test containers deliberately track rockylinux:9 and alpine:latest",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["rockylinux", "alpine"],
+      "enabled": false
+    }
+  ]
+}
