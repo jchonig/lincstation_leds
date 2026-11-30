@@ -1,4 +1,5 @@
 # lincstation_leds
+
 Daemon to set the Lincstation N2 LEDs on Linux other than Unraid
 
 The Lincstation N2 is a fine all-flash NAS. It uses mostly standard PC
@@ -19,7 +20,7 @@ in [this gist](https://gist.github.com/ffalt/984aa3644a90d4230eaf5b129aaf1eeb).
 
 I asked the Anthropic Claude Sonnet 4 LLM to help me write a daemon written in
 C to manage the LEDs:
-https://claude.ai/public/artifacts/cc0feaf6-524f-431b-b1e8-505ad07f75f3
+<https://claude.ai/public/artifacts/cc0feaf6-524f-431b-b1e8-505ad07f75f3>
 
 Claude did a surprisingly decent job of writing the boilerplate, you can see
 in the Git history the changes I did to make it work properly, including
@@ -54,6 +55,12 @@ package build/install checks (`make package-test-deb`, `-rpm`, `-apk`) need
 Docker/root and the target distro's package manager, and are what CI runs on
 every push and PR.
 
+[Renovate](https://docs.renovatebot.com) (`renovate.json`) opens pull
+requests for the GitHub Actions, pinned by digest, and for the nfpm
+version in `contrib/scripts/install-nfpm.sh`. The `rockylinux:9` and
+`alpine:latest` test containers are left alone: they deliberately track
+those releases.
+
 ## Release signing setup (maintainers only)
 
 Before `.github/workflows/release.yml` can publish the signed APT/YUM/APK
@@ -73,14 +80,18 @@ Action they pull in. Keeping this key purpose-built and separate means a
 compromise here only costs you package-signing trust for this repo, not
 your real identity:
 
-```
+```sh
+UID_="Jeffrey C Honig (lincstation_leds CI signing) <jch@honig.net>"
 gpg --batch --pinentry-mode loopback --passphrase '' \
-    --quick-generate-key "Jeffrey C Honig (lincstation_leds CI signing) <jch@honig.net>" \
-    default default never
+    --quick-generate-key "$UID_" default default never
 
-gpg --export-secret-keys --armor "Jeffrey C Honig (lincstation_leds CI signing) <jch@honig.net>" \
+gpg --export-secret-keys --armor "$UID_" \
     | gh secret set GPG_SIGNING_KEY --repo jchonig/lincstation_leds
 ```
+
+A GitHub secret can't be read back, so keep a copy of the private key,
+public key and revocation certificate in OpenBao at
+`gpg/repo/lincstation_leds` as well.
 
 (If a key under that exact UID already exists, `--quick-generate-key` will
 refuse with "a key ... already exists" — that's gpg protecting you from
@@ -102,10 +113,16 @@ the signature into `APKINDEX.tar.gz`. `abuild-keygen` (part of Alpine's
 `alpine-sdk`) is the usual way to generate one, but it isn't available
 outside Alpine; `openssl`, which is, produces an equivalent key directly:
 
-```
+```sh
 openssl genrsa -out lincstation_leds.rsa 4096
 gh secret set ALPINE_SIGNING_KEY --repo jchonig/lincstation_leds \
     < lincstation_leds.rsa
+```
+
+Store the key in OpenBao (`gpg/repo/lincstation_leds`) and check the
+stored copy against the file before deleting it:
+
+```sh
 rm lincstation_leds.rsa
 ```
 
@@ -131,7 +148,7 @@ Once both secrets exist, push a `v*` tag to trigger a real release.
 
 You can activate debug output on stdout by calling:
 
-```
+```sh
 env LEDS_DEBUG=true lincstation_leds
 ```
 
