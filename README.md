@@ -31,6 +31,14 @@ I have only tested this on Alpine Linux but there is no reason it shouldn't
 work on other flavors of Linux (you may need to make changes for systemd,
 though).
 
+At startup the daemon turns off the LED controller's own blink settings, so
+the LEDs only show activity:
+
+- Disk LEDs are white when the disk is active and red at 70% utilization or
+  more.
+- The network LED is white when any physical network interface has traffic.
+  Loopback, bridges, veth, macvlan and VPN interfaces are ignored.
+
 To build, simply run `make`. You will need to have the packages `i2c-tools`
 and `i2c-tools-dev` (and optionally `i2c-tools-doc`) installed.
 
@@ -50,7 +58,8 @@ for the hosted APT/YUM/APK repositories with copy-pasteable
 
 Contributors should run `make install-hooks` once after cloning — this wires
 up a pre-commit hook (`make test`) that catches build breakage before it's
-committed. `make test` alone is fast and needs no Docker; the full per-distro
+committed. `make test` alone is fast and needs no Docker. It runs the unit
+tests in `tests/test_leds.c` against a fake LED controller; the full per-distro
 package build/install checks (`make package-test-deb`, `-rpm`, `-apk`) need
 Docker/root and the target distro's package manager, and are what CI runs on
 every push and PR.
@@ -154,4 +163,7 @@ env LEDS_DEBUG=true lincstation_leds
 
 By default, it will update the LEDs once per second. If you want something
 more real-time, you can change `ACTIVITY_SAMPLE_INTERVAL` in the code to
-something shorter. Just be aware that at 10 Hz, it consumes 2–3% CPU on mine.
+something shorter. Just be aware that at 10 Hz, it consumes 2–3% CPU on mine,
+and that the daemon pauses for 50 ms after each LED command because the
+controller drops commands sent back to back, so updates that change several
+LEDs take longer.
