@@ -53,3 +53,4 @@ dkms.conf
 
 *~
 lincstation_leds
+tests/test_leds
