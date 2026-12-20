@@ -38,9 +38,43 @@ the LEDs only show activity:
   utilization or more over a second.
 - The network LED is white when any physical network interface has traffic.
   Loopback, bridges, veth, macvlan and VPN interfaces are ignored.
+- When a network card gets hot, the network LED flashes red instead of white,
+  and above a higher limit it stays red. The limits depend on the link speed;
+  see [Configuration](#configuration).
 
 To build, simply run `make`. You will need to have the packages `i2c-tools`
 and `i2c-tools-dev` (and optionally `i2c-tools-doc`) installed.
+
+## Configuration
+
+The daemon reads `/etc/lincstation_leds.conf` when it starts; restart the
+service after changing it. The packages install a copy with every setting
+commented out, and keep your changes on upgrade.
+
+It sets the network card temperature limits, in °C, for each link speed:
+
+```ini
+[1G]
+network_temp_warning = 60
+network_temp_critical = 70
+
+[10G]
+network_temp_warning = 90
+network_temp_critical = 100
+```
+
+These are the defaults, and they are provisional (see issue #5). Over
+`network_temp_warning` the network LED flashes red instead of white for
+traffic; over `network_temp_critical` it stays red. Each level clears 2 °C
+below its limit. The temperature is the highest of the card's sensors, read
+every 5 seconds.
+
+A section such as `[100M]`, `[2.5G]` or `[10G]` sets the limits for that
+speed and the faster ones up to the next section, so with the defaults 2.5G
+and 5G links use the 1G limits. Below the lowest speed, there are no limits.
+A section replaces the default limits for its speed only; one with a missing
+or invalid value is ignored, with an error in the log. Interfaces without a
+temperature sensor just show traffic.
 
 ## Installing a prebuilt package
 
