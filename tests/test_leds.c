@@ -102,8 +102,13 @@ static void test_blinking(void) {
   lose_writes = 0;
 }
 
+static void update(disk_stats_t *disks, int num_disks) {
+  update_disk_leds(disks, num_disks);
+  flush_leds();
+}
+
 static void test_led_writes(void) {
-  disk_stats_t disk = {"sda", 0, 0, 0, 0, 10.0, 1};
+  disk_stats_t disk = {"sda", 0, 0, 0, 0.0, 10.0, 1};
 
   lit[0] = lit[1] = 0xFF;
   turn_off_all_leds();
@@ -111,24 +116,45 @@ static void test_led_writes(void) {
   CHECK(lit[1] == 0);
 
   writes = 0;
-  update_disk_leds(&disk, 1);
+  update(&disk, 1);
   CHECK(lit[0] == (0x03 | HDD0_WHITE));
   CHECK(writes == 1);
-  update_disk_leds(&disk, 1);
+  update(&disk, 1);
   CHECK(writes == 1);  // unchanged, nothing sent
 
   disk.utilization_percent = 90.0;
-  update_disk_leds(&disk, 1);
+  update(&disk, 1);
   CHECK(lit[0] == (0x03 | HDD0_RED));
   CHECK(writes == 3);
 
   // A failed write is repeated on the next update
   disk.is_active = 0;
   fail_writes = 1;
-  update_disk_leds(&disk, 1);
+  update(&disk, 1);
   CHECK(lit[0] == (0x03 | HDD0_RED));
-  update_disk_leds(&disk, 1);
+  update(&disk, 1);
   CHECK(lit[0] == 0x03);
+}
+
+// LEDs in a bank change together, not one after another
+static void test_led_batching(void) {
+  disk_stats_t disks[] = {
+    {"nvme0n1", 0, 0, 0, 0.0, 10.0, 1},
+    {"nvme1n1", 0, 0, 0, 0.0, 10.0, 1},
+    {"nvme2n1", 0, 0, 0, 0.0, 90.0, 1},
+    {"nvme3n1", 0, 0, 0, 0.0, 10.0, 1}
+  };
+
+  turn_off_all_leds();
+  writes = 0;
+  update(disks, 4);
+  CHECK(lit[1] == (NVME0_WHITE | NVME1_WHITE | NVME2_RED | NVME3_WHITE));
+  CHECK(writes == 1);
+
+  for (int i = 0; i < 4; i++) disks[i].is_active = 0;
+  update(disks, 4);
+  CHECK(lit[1] == 0);
+  CHECK(writes == 2);
 }
 
 static void write_file(const char *path, const char *text) {
@@ -140,15 +166,36 @@ static void write_file(const char *path, const char *text) {
   }
 }
 
-static void test_disk_utilization(void) {
-  disk_stats_t disk = {"sda", 0, 0, 0, 0, 0.0, 0};
+static void sample_disk(disk_stats_t *disk, int sectors, unsigned int io_ms,
+                        double elapsed_us) {
+  char text[128];
 
-  write_file(diskstats_path, "   8 0 sda 1 0 8 1 1 0 8 1 0 1000 2\n");
-  read_disk_stats(&disk, 1, 1000000);
-  write_file(diskstats_path, "   8 0 sda 2 0 16 1 1 0 8 1 0 1800 2\n");
-  read_disk_stats(&disk, 1, 1600000);
+  snprintf(text, sizeof(text), "   8 0 sda 1 0 %d 1 1 0 8 1 0 %u 2\n",
+           sectors, io_ms);
+  write_file(diskstats_path, text);
+  read_disk_stats(disk, 1, elapsed_us);
+}
+
+static void test_disk_utilization(void) {
+  disk_stats_t disk = {"sda", 0, 0, 0, 0.0, 0.0, 0};
+
+  // The counter wraps during the first window
+  sample_disk(&disk, 8, 4294967196u, 0);
+  CHECK(!disk.is_active);  // first sample is only a baseline
+
+  // Busy for a whole 200 ms sample, but only for 25% of the 1.2 s window
+  sample_disk(&disk, 16, 100, 200000);
   CHECK(disk.is_active);
-  CHECK(disk.utilization_percent > 49.9 && disk.utilization_percent < 50.1);
+  CHECK(disk.utilization_percent == 0.0);
+  sample_disk(&disk, 16, 100, 400000);
+  CHECK(!disk.is_active);
+  sample_disk(&disk, 24, 200, 600000);
+  CHECK(disk.utilization_percent > 24.9 && disk.utilization_percent < 25.1);
+
+  // Sustained load, averaged over the next window only
+  sample_disk(&disk, 32, 700, 500000);
+  sample_disk(&disk, 40, 1100, 500000);
+  CHECK(disk.utilization_percent > 89.9 && disk.utilization_percent < 90.1);
 }
 
 static void write_net_dev(int lo, int eth0, int eth1, int br0) {
@@ -221,6 +268,7 @@ int main(void) {
 
   test_blinking();
   test_led_writes();
+  test_led_batching();
   test_disk_utilization();
   test_network();
   CHECK(dropped == 0);  // every command waited for the controller

@@ -34,8 +34,8 @@ though).
 At startup the daemon turns off the LED controller's own blink settings, so
 the LEDs only show activity:
 
-- Disk LEDs are white when the disk is active and red at 70% utilization or
-  more.
+- Disk LEDs are white when the disk is active and red when it has averaged 70%
+  utilization or more over a second.
 - The network LED is white when any physical network interface has traffic.
   Loopback, bridges, veth, macvlan and VPN interfaces are ignored.
 
@@ -161,9 +161,9 @@ You can activate debug output on stdout by calling:
 env LEDS_DEBUG=true lincstation_leds
 ```
 
-By default, it will update the LEDs once per second. If you want something
-more real-time, you can change `ACTIVITY_SAMPLE_INTERVAL` in the code to
-something shorter. Just be aware that at 10 Hz, it consumes 2–3% CPU on mine,
-and that the daemon pauses for 50 ms after each LED command because the
-controller drops commands sent back to back, so updates that change several
-LEDs take longer.
+By default, it checks for activity every 200 ms, so a short burst of I/O shows
+as a brief flash. You can change this with `ACTIVITY_SAMPLE_INTERVAL` in the
+code. The daemon pauses for 50 ms after each LED command, because the
+controller drops commands sent back to back, and an update can take up to four
+commands, so intervals shorter than 200 ms can't always be met. Disks in the
+same RAID or ZFS pool usually flash together because writes go to all of them.

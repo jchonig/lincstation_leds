@@ -34,6 +34,7 @@
 #endif
 
 // LED control registers. The OFF register is +0x10 from the ON register.
+// Each takes a mask of the LEDs to change, so one command can change several.
 #define LED_ON_REG_0    0xA0
 #define LED_ON_REG_1    0xA1
 #define LED_OFF_OFFSET  0x10
@@ -56,29 +57,38 @@
 
 // Thresholds for activity levels
 #define HIGH_UTILIZATION_THRESHOLD  70.0
-#define ACTIVITY_SAMPLE_INTERVAL    1000000  // 1 second in microseconds
+#define ACTIVITY_SAMPLE_INTERVAL    200000   // 200 ms in microseconds
+#define UTILIZATION_INTERVAL        1000000  // average utilization over 1 second
 
 #define NUM_DISKS       6
 #define MAX_INTERFACES  32
 
-typedef enum { LED_UNKNOWN, LED_OFF, LED_WHITE, LED_RED } led_state_t;
+typedef enum { LED_OFF, LED_WHITE, LED_RED } led_state_t;
+
+// LEDs that share a pair of ON/OFF registers
+typedef struct {
+  int on_reg;
+  int all;      // every bit this daemon controls
+  int wanted;   // bits that should be lit
+  int current;  // bits the controller was last told to light
+  int known;    // whether current can be trusted
+} led_bank_t;
 
 typedef struct {
   const char *name;   // disk device name, or "network"
-  int on_reg;
+  led_bank_t *bank;
   int white_mask;
   int red_mask;
   int blink_reg;      // 1 = controller blinks the LED by itself, 0 = steady
-  led_state_t state;  // what the controller was last told
 } led_t;
 
 typedef struct {
   char device_name[32];
   unsigned long long prev_read_sectors;
   unsigned long long prev_write_sectors;
-  unsigned long long prev_read_time;
-  unsigned long long prev_write_time;
-  double utilization_percent;
+  unsigned int window_io_time;  // I/O time (ms) when the window started
+  double window_us;             // length of the window so far
+  double utilization_percent;   // average over the last full window
   int is_active;
 } disk_stats_t;
 
@@ -101,14 +111,21 @@ static int i2c_bus = -1;
 static volatile int running = 1;
 static int debug = 0;
 
+// Bits 0 and 1 of bank 0 belong to the power button
+static led_bank_t banks[] = {
+  {LED_ON_REG_0, 0xFC, 0, 0, 0},
+  {LED_ON_REG_1, 0xFF, 0, 0, 0}
+};
+#define NUM_BANKS ((int)(sizeof(banks) / sizeof(banks[0])))
+
 static led_t leds[] = {
-  {"sda",     LED_ON_REG_0, HDD0_WHITE,    HDD0_RED,    0x52, LED_UNKNOWN},
-  {"sdb",     LED_ON_REG_0, HDD1_WHITE,    HDD1_RED,    0x54, LED_UNKNOWN},
-  {"network", LED_ON_REG_0, NETWORK_WHITE, NETWORK_RED, 0x56, LED_UNKNOWN},
-  {"nvme0n1", LED_ON_REG_1, NVME0_WHITE,   NVME0_RED,   0x58, LED_UNKNOWN},
-  {"nvme1n1", LED_ON_REG_1, NVME1_WHITE,   NVME1_RED,   0x5A, LED_UNKNOWN},
-  {"nvme2n1", LED_ON_REG_1, NVME2_WHITE,   NVME2_RED,   0x5C, LED_UNKNOWN},
-  {"nvme3n1", LED_ON_REG_1, NVME3_WHITE,   NVME3_RED,   0x5E, LED_UNKNOWN}
+  {"sda",     &banks[0], HDD0_WHITE,    HDD0_RED,    0x52},
+  {"sdb",     &banks[0], HDD1_WHITE,    HDD1_RED,    0x54},
+  {"network", &banks[0], NETWORK_WHITE, NETWORK_RED, 0x56},
+  {"nvme0n1", &banks[1], NVME0_WHITE,   NVME0_RED,   0x58},
+  {"nvme1n1", &banks[1], NVME1_WHITE,   NVME1_RED,   0x5A},
+  {"nvme2n1", &banks[1], NVME2_WHITE,   NVME2_RED,   0x5C},
+  {"nvme3n1", &banks[1], NVME3_WHITE,   NVME3_RED,   0x5E}
 };
 #define NUM_LEDS ((int)(sizeof(leds) / sizeof(leds[0])))
 
@@ -122,6 +139,7 @@ int read_i2c_register(int reg);
 int disable_blinking(void);
 led_t *find_led(const char *name);
 void set_led(led_t *led, led_state_t state);
+void flush_leds(void);
 void update_disk_leds(disk_stats_t *disks, int num_disks);
 void update_network_led(network_stats_t *network);
 int read_disk_stats(disk_stats_t *disks, int num_disks, double elapsed_us);
@@ -269,39 +287,47 @@ led_t *find_led(const char *name) {
   return NULL;
 }
 
-// Set an LED, sending only the commands needed to change it
+// Choose an LED's state; flush_leds() sends it to the controller
 void set_led(led_t *led, led_state_t state) {
-  int off_reg = led->on_reg + LED_OFF_OFFSET;
-  int failed = 0;
-
-  if (led->state == state) {
-    return;
-  }
-
-  if (led->state == LED_WHITE || led->state == LED_UNKNOWN) {
-    failed |= write_i2c_register(off_reg, led->white_mask) < 0;
-  }
-  if (led->state == LED_RED || led->state == LED_UNKNOWN) {
-    failed |= write_i2c_register(off_reg, led->red_mask) < 0;
-  }
+  led->bank->wanted &= ~(led->white_mask | led->red_mask);
   if (state == LED_WHITE) {
-    failed |= write_i2c_register(led->on_reg, led->white_mask) < 0;
+    led->bank->wanted |= led->white_mask;
   } else if (state == LED_RED) {
-    failed |= write_i2c_register(led->on_reg, led->red_mask) < 0;
+    led->bank->wanted |= led->red_mask;
   }
+}
 
-  // After an error, send everything again on the next update
-  led->state = failed ? LED_UNKNOWN : state;
+// Send pending changes, with one command for all the LEDs in a bank that go
+// off and one for all that come on, so that they change together
+void flush_leds(void) {
+  for (int i = 0; i < NUM_BANKS; i++) {
+    led_bank_t *bank = &banks[i];
+    int off = (bank->known ? bank->current : bank->all) & ~bank->wanted;
+    int on = bank->wanted & ~(bank->known ? bank->current : 0);
+    int failed = 0;
+
+    if (off) {
+      failed |= write_i2c_register(bank->on_reg + LED_OFF_OFFSET, off) < 0;
+    }
+    if (on) {
+      failed |= write_i2c_register(bank->on_reg, on) < 0;
+    }
+
+    // After an error, send everything again on the next update
+    bank->current = bank->wanted;
+    bank->known = !failed;
+  }
 }
 
 // Turn off all LEDs, whatever state they were last set to
 void turn_off_all_leds(void) {
   if (debug) printf("Turning off all LEDs...\n");
 
-  for (int i = 0; i < NUM_LEDS; i++) {
-    leds[i].state = LED_UNKNOWN;
-    set_led(&leds[i], LED_OFF);
+  for (int i = 0; i < NUM_BANKS; i++) {
+    banks[i].wanted = 0;
+    banks[i].known = 0;
   }
+  flush_leds();
 }
 
 // Monotonic time in microseconds
@@ -313,7 +339,7 @@ double now_us(void) {
 }
 
 // Read disk statistics from /proc/diskstats. elapsed_us is the time since the
-// previous call, used to work out utilization.
+// previous call, or 0 on the first call, which only records a baseline.
 int read_disk_stats(disk_stats_t *disks, int num_disks, double elapsed_us) {
   FILE *fp;
   char line[256];
@@ -341,36 +367,31 @@ int read_disk_stats(disk_stats_t *disks, int num_disks, double elapsed_us) {
     if (parsed >= 14) {
       for (int i = 0; i < num_disks; i++) {
         if (strcmp(device, disks[i].device_name) == 0) {
-          // Calculate utilization based on I/O time
-          double time_diff = (double)(io_time - disks[i].prev_write_time);
-          if (time_diff < 0) {
-            // overflow
-            time_diff += ULONG_MAX;
-          }
-          if (time_diff >= 0) {
-            // time_diff converted from milliseconds to micros
-            disks[i].utilization_percent =
-              time_diff
-              * 1000 // time_diff converted from milliseconds to micros
-              / elapsed_us
-              * 100.0; // convert to percentage
+          // Average utilization over UTILIZATION_INTERVAL, so that a short
+          // burst doesn't count as high utilization. The kernel's counter is
+          // 32 bits, so unsigned subtraction handles it wrapping.
+          disks[i].window_us += elapsed_us;
+          if (elapsed_us <= 0) {
+            disks[i].window_io_time = io_time;
+          } else if (disks[i].window_us >= UTILIZATION_INTERVAL) {
+            unsigned int busy_ms = (unsigned int)io_time - disks[i].window_io_time;
+
+            disks[i].utilization_percent = busy_ms * 1000.0 / disks[i].window_us * 100.0;
             if (disks[i].utilization_percent > 100.0) {
               disks[i].utilization_percent = 100.0;
             }
-          } else if (time_diff <= 0) {
-            // overflow
+            disks[i].window_io_time = io_time;
+            disks[i].window_us = 0;
           }
-                    
+
           // Check for activity (sectors read/written changed)
-          disks[i].is_active =
-            read_sectors != disks[i].prev_read_sectors
-            ||
-            write_sectors != disks[i].prev_write_sectors;
+          disks[i].is_active = elapsed_us > 0 &&
+            (read_sectors != disks[i].prev_read_sectors ||
+             write_sectors != disks[i].prev_write_sectors);
                     
           // Update previous values
           disks[i].prev_read_sectors = read_sectors;
           disks[i].prev_write_sectors = write_sectors;
-          disks[i].prev_write_time = io_time;
                     
           break;
         }
@@ -493,16 +514,16 @@ void update_network_led(network_stats_t *network) {
 
 int main(int argc, char *argv[]) {
   disk_stats_t disks[NUM_DISKS] = {
-    {"sda", 0, 0, 0, 0, 0.0, 0},
-    {"sdb", 0, 0, 0, 0, 0.0, 0},
-    {"nvme0n1", 0, 0, 0, 0, 0.0, 0},
-    {"nvme1n1", 0, 0, 0, 0, 0.0, 0},
-    {"nvme2n1", 0, 0, 0, 0, 0.0, 0},
-    {"nvme3n1", 0, 0, 0, 0, 0.0, 0}
+    {"sda", 0, 0, 0, 0.0, 0.0, 0},
+    {"sdb", 0, 0, 0, 0.0, 0.0, 0},
+    {"nvme0n1", 0, 0, 0, 0.0, 0.0, 0},
+    {"nvme1n1", 0, 0, 0, 0.0, 0.0, 0},
+    {"nvme2n1", 0, 0, 0, 0.0, 0.0, 0},
+    {"nvme3n1", 0, 0, 0, 0.0, 0.0, 0}
   };
     
   network_stats_t network = {0};
-  double last_sample, now;
+  double last_sample, next_sample, now;
 
   debug = getenv("LEDS_DEBUG") && strcmp(getenv("LEDS_DEBUG"), "true") == 0;
   
@@ -527,21 +548,26 @@ int main(int argc, char *argv[]) {
     
   // Initialize disk stats (first read to establish baseline)
   last_sample = now_us();
-  read_disk_stats(disks, NUM_DISKS, ACTIVITY_SAMPLE_INTERVAL);
+  next_sample = last_sample + ACTIVITY_SAMPLE_INTERVAL;
+  read_disk_stats(disks, NUM_DISKS, 0);
   read_network_stats(&network);
 
   if (debug) printf("Starting monitoring loop...\n\n");
     
   // Main monitoring loop
   while (running) {
-    usleep(ACTIVITY_SAMPLE_INTERVAL);
+    // Time spent on LED commands since the last sample counts as part of the
+    // interval
+    double remaining = next_sample - now_us();
+    if (remaining > 0) {
+      usleep(remaining);
+    }
     if (!running) {
       break;
     }
 
-    // Read current stats. LED commands add to the time between samples, so
-    // measure it rather than assuming ACTIVITY_SAMPLE_INTERVAL.
     now = now_us();
+    next_sample = now + ACTIVITY_SAMPLE_INTERVAL;
     if (read_disk_stats(disks, NUM_DISKS, now - last_sample) < 0) {
       fprintf(stderr, "Failed to read disk stats\n");
       continue;
@@ -556,6 +582,7 @@ int main(int argc, char *argv[]) {
     // Update LEDs
     update_disk_leds(disks, NUM_DISKS);
     update_network_led(&network);
+    flush_leds();
         
     if (debug) printf("---\n");
   }
