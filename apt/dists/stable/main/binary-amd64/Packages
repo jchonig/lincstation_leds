@@ -1,4 +1,23 @@
 Package: lincstation-leds
+Version: 0.9.7
+Architecture: amd64
+Maintainer: Jeffrey C Honig <jch@honig.net>
+Installed-Size: 80
+Depends: libi2c0
+Homepage: https://github.com/jchonig/lincstation_leds
+Priority: optional
+Section: admin
+Filename: pool/main/l/lincstation-leds/lincstation-leds_0.9.7_amd64.deb
+Size: 32016
+SHA512: 3e82126d19881807389493acb8f47da04836a6426baa4b286cd21f85da07c2ac0934ba6571cdcc255a1b83136603eb284b7c9c18e2945eac92e2c34e57a608f4
+SHA256: d8dac221d521fbae79c8c53b2eb1c1f98aa96fe4675f4780ccc6fb2cc4e50f0c
+SHA1: f71a37f49bcb0163ce52b44c134635adeb7d94ed
+MD5sum: 024a4fda55439ced86b28fd21979c7fd
+Description: Daemon to control the Lincstation N2 disk/network activity LEDs via
+ I2C/SMBus, for use on Linux distributions other than the vendor's
+ Unraid-based image.
+
+Package: lincstation-leds
 Version: 0.9.6
 Architecture: amd64
 Maintainer: Jeffrey C Honig <jch@honig.net>
