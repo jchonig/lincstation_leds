@@ -5,9 +5,11 @@
 #include <stdio.h>
 
 static char diskstats_path[128], net_dev_path[128], class_net_path[128];
+static char config_path[128];
 #define PROC_DISKSTATS diskstats_path
 #define PROC_NET_DEV net_dev_path
 #define SYS_CLASS_NET class_net_path
+#define CONFIG_FILE config_path
 #define main leds_main
 #include "../lincstation_leds.c"
 #undef main
@@ -253,6 +255,153 @@ static void test_network(void) {
   CHECK(!network.is_active);
 }
 
+static void test_parse_speed(void) {
+  CHECK(parse_speed("100M") == 100);
+  CHECK(parse_speed("1G") == 1000);
+  CHECK(parse_speed("2.5g") == 2500);
+  CHECK(parse_speed("10G") == 10000);
+  CHECK(parse_speed("10") == -1);
+  CHECK(parse_speed("10GB") == -1);
+  CHECK(parse_speed("G") == -1);
+  CHECK(parse_speed("-1G") == -1);
+}
+
+static void reset_temp_limits(void) {
+  temp_limits[0] = (temp_limits_t){1000, 60.0, 70.0};
+  temp_limits[1] = (temp_limits_t){10000, 90.0, 100.0};
+  num_temp_limits = 2;
+}
+
+static void check_limits(int speed, int limit_speed, double warning, double critical) {
+  const temp_limits_t *limits = find_temp_limits(speed);
+
+  CHECK(limits && limits->speed == limit_speed &&
+        limits->warning == warning && limits->critical == critical);
+}
+
+static void test_config(void) {
+  reset_temp_limits();
+  CHECK(load_config("/nonexistent/lincstation_leds.conf") == 0);
+  CHECK(find_temp_limits(100) == NULL);
+  check_limits(1000, 1000, 60, 70);
+  check_limits(5000, 1000, 60, 70);
+  check_limits(10000, 10000, 90, 100);
+  check_limits(25000, 10000, 90, 100);
+
+  write_file(config_path,
+             "# comment\n"
+             "\n"
+             "[2.5G]\n"
+             "network_temp_warning = 70   # inline comment\n"
+             "network_temp_critical=80\n"
+             "[10G]\n"
+             "  network_temp_warning = 95\n"     // critical stays 100
+             "[1G]\n"
+             "network_temp_warning = 80\n"       // not below critical
+             "network_temp_critical = 75\n"
+             "[5G]\n"
+             "network_temp_warning = hot\n"      // not a number
+             "network_temp_critical = 90\n"
+             "[100M]\n"
+             "network_temp_warnign = 40\n"       // unknown setting
+             "network_temp_critical = 50\n"
+             "[200M]\n"
+             "network_temp_warning = 40\n"       // no critical, no default
+             "[3X]\n"
+             "network_temp_warning = 40\n");
+  CHECK(load_config(config_path) == 5);
+  CHECK(num_temp_limits == 3);
+  CHECK(find_temp_limits(200) == NULL);
+  check_limits(1000, 1000, 60, 70);
+  check_limits(2500, 2500, 70, 80);
+  check_limits(5000, 2500, 70, 80);
+  check_limits(10000, 10000, 95, 100);
+
+  reset_temp_limits();
+}
+
+static void test_temp_levels(void) {
+  const temp_limits_t limits = {10000, 90.0, 100.0};
+  struct { double temp; temp_level_t expected; } steps[] = {
+    {85.0, TEMP_NORMAL},
+    {90.0, TEMP_NORMAL},
+    {90.5, TEMP_WARNING},
+    {88.5, TEMP_WARNING},   // within 2 °C of the limit
+    {87.9, TEMP_NORMAL},
+    {100.5, TEMP_CRITICAL},
+    {98.5, TEMP_CRITICAL},
+    {97.5, TEMP_WARNING},
+    {NAN, TEMP_NORMAL}
+  };
+  temp_level_t level = TEMP_NORMAL;
+
+  for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+    level = get_temp_level(steps[i].temp, &limits, level);
+    CHECK(level == steps[i].expected);
+  }
+  CHECK(get_temp_level(150.0, NULL, TEMP_NORMAL) == TEMP_NORMAL);
+}
+
+static void write_net_file(const char *name, const char *text) {
+  char path[256];
+
+  snprintf(path, sizeof(path), "%s/%s", class_net_path, name);
+  write_file(path, text);
+}
+
+// Uses the interfaces test_network() set up: eth0 and eth1
+static void test_network_temps(void) {
+  network_stats_t network = {0};
+
+  write_net_dev(1, 100, 200, 300);
+  read_network_stats(&network);
+  make_dir(class_net_path, "eth0/device/hwmon");
+  make_dir(class_net_path, "eth0/device/hwmon/hwmon5");
+  write_net_file("eth0/device/hwmon/hwmon5/temp1_input", "84000\n");
+  write_net_file("eth0/device/hwmon/hwmon5/temp2_input", "85500\n");
+  write_net_file("eth0/device/hwmon/hwmon5/temp1_label", "PHY Temperature\n");
+  write_net_file("eth0/speed", "10000\n");
+  write_net_file("eth1/speed", "-1\n");  // eth1 is down and has no sensor
+
+  check_network_temps(&network);
+  CHECK(network.interfaces[0].temp == 85.5);
+  CHECK(network.interfaces[0].speed == 10000);
+  CHECK(isnan(network.interfaces[1].temp));
+  CHECK(network.interfaces[1].speed == -1);
+  CHECK(network.temp_level == TEMP_NORMAL);
+
+  // The same temperature is over the 1G limits
+  write_net_file("eth0/speed", "1000\n");
+  check_network_temps(&network);
+  CHECK(network.temp_level == TEMP_CRITICAL);
+
+  write_net_file("eth0/speed", "10000\n");
+  write_net_file("eth0/device/hwmon/hwmon5/temp2_input", "95000\n");
+  check_network_temps(&network);
+  CHECK(network.temp_level == TEMP_WARNING);
+}
+
+static void test_network_led(void) {
+  network_stats_t network = {0};
+  struct { int active; temp_level_t level; int expected; } cases[] = {
+    {0, TEMP_NORMAL, 0},
+    {1, TEMP_NORMAL, NETWORK_WHITE},
+    {0, TEMP_WARNING, 0},
+    {1, TEMP_WARNING, NETWORK_RED},
+    {0, TEMP_CRITICAL, NETWORK_RED},
+    {1, TEMP_CRITICAL, NETWORK_RED}
+  };
+
+  turn_off_all_leds();
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    network.is_active = cases[i].active;
+    network.temp_level = cases[i].level;
+    update_network_led(&network);
+    flush_leds();
+    CHECK((lit[0] & (NETWORK_WHITE | NETWORK_RED)) == cases[i].expected);
+  }
+}
+
 int main(void) {
   char dir[] = "/tmp/test_leds.XXXXXX";
   char command[64];
@@ -264,6 +413,7 @@ int main(void) {
   snprintf(diskstats_path, sizeof(diskstats_path), "%s/diskstats", dir);
   snprintf(net_dev_path, sizeof(net_dev_path), "%s/net_dev", dir);
   snprintf(class_net_path, sizeof(class_net_path), "%s/net", dir);
+  snprintf(config_path, sizeof(config_path), "%s/lincstation_leds.conf", dir);
   make_dir(dir, "net");
 
   test_blinking();
@@ -271,6 +421,11 @@ int main(void) {
   test_led_batching();
   test_disk_utilization();
   test_network();
+  test_parse_speed();
+  test_config();
+  test_temp_levels();
+  test_network_temps();
+  test_network_led();
   CHECK(dropped == 0);  // every command waited for the controller
 
   snprintf(command, sizeof(command), "rm -rf %s", dir);

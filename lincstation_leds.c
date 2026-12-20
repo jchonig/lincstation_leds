@@ -10,6 +10,9 @@
 #include <signal.h>
 #include <time.h>
 #include <limits.h>
+#include <math.h>
+#include <ctype.h>
+#include <dirent.h>
 
 // I2C device address and bus
 #define I2C_DEVICE_ADDR 0x26
@@ -31,6 +34,9 @@
 #endif
 #ifndef SYS_CLASS_NET
 #define SYS_CLASS_NET "/sys/class/net"
+#endif
+#ifndef CONFIG_FILE
+#define CONFIG_FILE "/etc/lincstation_leds.conf"
 #endif
 
 // LED control registers. The OFF register is +0x10 from the ON register.
@@ -62,6 +68,21 @@
 
 #define NUM_DISKS       6
 #define MAX_INTERFACES  32
+
+// Network card temperature
+#define TEMP_CHECK_INTERVAL  5000000  // 5 seconds in microseconds
+#define TEMP_HYSTERESIS      2.0      // leave a level this far below its limit
+#define MAX_TEMP_LIMITS      16
+
+typedef enum { TEMP_NORMAL, TEMP_WARNING, TEMP_CRITICAL } temp_level_t;
+static const char *temp_level_names[] = {"normal", "warning", "critical"};
+
+// Limits in °C for a link speed and the speeds above it, up to the next entry
+typedef struct {
+  int speed;  // Mb/s
+  double warning;
+  double critical;
+} temp_limits_t;
 
 typedef enum { LED_OFF, LED_WHITE, LED_RED } led_state_t;
 
@@ -96,6 +117,9 @@ typedef struct {
   char name[32];
   unsigned long long prev_rx_bytes;
   unsigned long long prev_tx_bytes;
+  double temp;              // highest sensor reading in °C, NAN if none
+  int speed;                // link speed in Mb/s, -1 if unknown
+  temp_level_t temp_level;
 } interface_stats_t;
 
 typedef struct {
@@ -103,6 +127,7 @@ typedef struct {
   int num_interfaces;
   char active_name[32];
   int is_active;
+  temp_level_t temp_level;  // worst of all interfaces
 } network_stats_t;
 
 // Global variables
@@ -110,6 +135,13 @@ static int i2c_fd = -1;
 static int i2c_bus = -1;
 static volatile int running = 1;
 static int debug = 0;
+
+// Sorted by speed. The defaults are provisional, see issue #5.
+static temp_limits_t temp_limits[MAX_TEMP_LIMITS] = {
+  {1000,  60.0,  70.0},
+  {10000, 90.0, 100.0}
+};
+static int num_temp_limits = 2;
 
 // Bits 0 and 1 of bank 0 belong to the power button
 static led_bank_t banks[] = {
@@ -145,6 +177,14 @@ void update_network_led(network_stats_t *network);
 int read_disk_stats(disk_stats_t *disks, int num_disks, double elapsed_us);
 int is_physical_interface(const char *name);
 int read_network_stats(network_stats_t *network);
+int parse_speed(const char *text);
+void set_temp_limits(const temp_limits_t *limits);
+const temp_limits_t *find_temp_limits(int speed);
+int load_config(const char *path);
+double read_interface_temp(const char *name);
+int read_interface_speed(const char *name);
+temp_level_t get_temp_level(double temp, const temp_limits_t *limits, temp_level_t previous);
+void check_network_temps(network_stats_t *network);
 void signal_handler(int signal);
 void turn_off_all_leds(void);
 double now_us(void);
@@ -472,6 +512,303 @@ int read_network_stats(network_stats_t *network) {
   return 0;
 }
 
+// Parse a link speed such as "100M", "2.5G" or "10G"; returns Mb/s, or -1
+int parse_speed(const char *text) {
+  char *end;
+  double value = strtod(text, &end);
+
+  if (end == text || value <= 0) {
+    return -1;
+  }
+  if (toupper((unsigned char)*end) == 'G') {
+    value *= 1000;
+  } else if (toupper((unsigned char)*end) != 'M') {
+    return -1;
+  }
+  if (end[1] != '\0' || value > INT_MAX) {
+    return -1;
+  }
+  return (int)lround(value);
+}
+
+// Add limits for a speed, or replace the ones it has
+void set_temp_limits(const temp_limits_t *limits) {
+  int i = 0;
+
+  while (i < num_temp_limits && temp_limits[i].speed < limits->speed) {
+    i++;
+  }
+  if (i < num_temp_limits && temp_limits[i].speed == limits->speed) {
+    temp_limits[i] = *limits;
+    return;
+  }
+  if (num_temp_limits == MAX_TEMP_LIMITS) {
+    fprintf(stderr, "Too many link speeds with temperature limits, ignoring %d Mb/s\n",
+            limits->speed);
+    return;
+  }
+  memmove(&temp_limits[i + 1], &temp_limits[i],
+          (num_temp_limits - i) * sizeof(temp_limits[0]));
+  temp_limits[i] = *limits;
+  num_temp_limits++;
+}
+
+// The limits for the nearest configured speed at or below this one
+const temp_limits_t *find_temp_limits(int speed) {
+  const temp_limits_t *found = NULL;
+
+  for (int i = 0; i < num_temp_limits && temp_limits[i].speed <= speed; i++) {
+    found = &temp_limits[i];
+  }
+  return found;
+}
+
+// Strip a comment and surrounding white space, in place
+static char *trim(char *text) {
+  char *end;
+
+  text[strcspn(text, "#")] = '\0';
+  while (isspace((unsigned char)*text)) {
+    text++;
+  }
+  end = text + strlen(text);
+  while (end > text && isspace((unsigned char)end[-1])) {
+    *--end = '\0';
+  }
+  return text;
+}
+
+// Use a section's limits if they are all valid; otherwise keep the defaults.
+// Returns the number of errors found.
+static int finish_section(const char *path, const char *name,
+                           temp_limits_t *limits, int valid) {
+  int errors = 0;
+
+  if (valid && (isnan(limits->warning) || isnan(limits->critical))) {
+    fprintf(stderr, "%s: [%s] needs both network_temp_warning and network_temp_critical\n",
+            path, name);
+    valid = 0;
+    errors++;
+  }
+  if (valid && limits->warning >= limits->critical) {
+    fprintf(stderr, "%s: [%s] network_temp_warning must be below network_temp_critical\n",
+            path, name);
+    valid = 0;
+    errors++;
+  }
+  if (valid) {
+    set_temp_limits(limits);
+  } else {
+    fprintf(stderr, "%s: ignoring [%s], using the default limits for it\n", path, name);
+  }
+  return errors;
+}
+
+// Read the config file, if there is one. Returns the number of errors.
+int load_config(const char *path) {
+  FILE *fp = fopen(path, "r");
+  char line[256], name[32] = "";
+  temp_limits_t limits = {0, NAN, NAN};
+  int in_section = 0, valid = 0, errors = 0, line_no = 0;
+
+  if (!fp) {
+    if (errno != ENOENT) {
+      perror(path);
+      errors++;
+    }
+    return errors;
+  }
+
+  while (fgets(line, sizeof(line), fp)) {
+    char *text = trim(line), *equals, *value_text, *end;
+    double value;
+
+    line_no++;
+    if (*text == '\0') {
+      continue;
+    }
+
+    if (*text == '[') {
+      size_t len = strlen(text);
+      const temp_limits_t *defaults;
+
+      if (in_section) {
+        errors += finish_section(path, name, &limits, valid);
+      }
+      in_section = 1;
+      valid = 1;
+      if (len >= 2 && text[len - 1] == ']') {
+        snprintf(name, sizeof(name), "%.*s", (int)(len - 2), text + 1);
+        limits.speed = parse_speed(name);
+      } else {
+        snprintf(name, sizeof(name), "%s", text);
+        limits.speed = -1;
+      }
+      if (limits.speed < 0) {
+        fprintf(stderr, "%s:%d: invalid link speed %s\n", path, line_no, text);
+        errors++;
+        valid = 0;
+        continue;
+      }
+      // Start from the defaults for exactly this speed, if there are any
+      defaults = find_temp_limits(limits.speed);
+      if (defaults && defaults->speed == limits.speed) {
+        limits = *defaults;
+      } else {
+        limits.warning = limits.critical = NAN;
+      }
+      continue;
+    }
+
+    equals = strchr(text, '=');
+    if (!equals) {
+      fprintf(stderr, "%s:%d: expected name = value\n", path, line_no);
+      errors++;
+      valid = 0;
+      continue;
+    }
+    *equals = '\0';
+    text = trim(text);
+    value_text = trim(equals + 1);
+    value = strtod(value_text, &end);
+
+    if (!in_section) {
+      fprintf(stderr, "%s:%d: %s must be in a link speed section such as [10G]\n",
+              path, line_no, text);
+      errors++;
+    } else if (end == value_text || *end != '\0' || !isfinite(value)) {
+      fprintf(stderr, "%s:%d: invalid number for %s\n", path, line_no, text);
+      errors++;
+      valid = 0;
+    } else if (strcmp(text, "network_temp_warning") == 0) {
+      limits.warning = value;
+    } else if (strcmp(text, "network_temp_critical") == 0) {
+      limits.critical = value;
+    } else {
+      fprintf(stderr, "%s:%d: unknown setting %s\n", path, line_no, text);
+      errors++;
+      valid = 0;
+    }
+  }
+  if (in_section) {
+    errors += finish_section(path, name, &limits, valid);
+  }
+
+  fclose(fp);
+  return errors;
+}
+
+// Highest temperature in °C reported by an interface's sensors, or NAN
+double read_interface_temp(const char *name) {
+  char path[PATH_MAX];
+  double highest = NAN;
+  DIR *hwmon_dir;
+  struct dirent *hwmon;
+
+  snprintf(path, sizeof(path), "%s/%s/device/hwmon", SYS_CLASS_NET, name);
+  hwmon_dir = opendir(path);
+  if (!hwmon_dir) {
+    return NAN;
+  }
+
+  while ((hwmon = readdir(hwmon_dir))) {
+    DIR *sensor_dir;
+    struct dirent *sensor;
+    char dir[PATH_MAX + 256];
+
+    if (strncmp(hwmon->d_name, "hwmon", 5) != 0) {
+      continue;
+    }
+    snprintf(dir, sizeof(dir), "%s/%s", path, hwmon->d_name);
+    sensor_dir = opendir(dir);
+    if (!sensor_dir) {
+      continue;
+    }
+    while ((sensor = readdir(sensor_dir))) {
+      size_t len = strlen(sensor->d_name);
+      char file[PATH_MAX + 512];
+      FILE *fp;
+      long millidegrees;
+
+      if (strncmp(sensor->d_name, "temp", 4) != 0 || len < 10 ||
+          strcmp(sensor->d_name + len - 6, "_input") != 0) {
+        continue;
+      }
+      snprintf(file, sizeof(file), "%s/%s", dir, sensor->d_name);
+      fp = fopen(file, "r");
+      if (!fp) {
+        continue;
+      }
+      if (fscanf(fp, "%ld", &millidegrees) == 1 &&
+          (isnan(highest) || millidegrees / 1000.0 > highest)) {
+        highest = millidegrees / 1000.0;
+      }
+      fclose(fp);
+    }
+    closedir(sensor_dir);
+  }
+  closedir(hwmon_dir);
+  return highest;
+}
+
+// Link speed in Mb/s, or -1 if the link is down or the speed is unknown
+int read_interface_speed(const char *name) {
+  char path[PATH_MAX];
+  FILE *fp;
+  int speed = -1;
+
+  snprintf(path, sizeof(path), "%s/%s/speed", SYS_CLASS_NET, name);
+  fp = fopen(path, "r");
+  if (fp) {
+    if (fscanf(fp, "%d", &speed) != 1 || speed <= 0) {
+      speed = -1;
+    }
+    fclose(fp);
+  }
+  return speed;
+}
+
+// A level is only left once the temperature is TEMP_HYSTERESIS below its
+// limit, so that the LED doesn't flip back and forth around it
+temp_level_t get_temp_level(double temp, const temp_limits_t *limits,
+                            temp_level_t previous) {
+  if (isnan(temp) || !limits) {
+    return TEMP_NORMAL;
+  }
+  if (temp > limits->critical ||
+      (previous == TEMP_CRITICAL && temp > limits->critical - TEMP_HYSTERESIS)) {
+    return TEMP_CRITICAL;
+  }
+  if (temp > limits->warning ||
+      (previous >= TEMP_WARNING && temp > limits->warning - TEMP_HYSTERESIS)) {
+    return TEMP_WARNING;
+  }
+  return TEMP_NORMAL;
+}
+
+// Check the temperature of each physical interface against the limits for
+// its link speed
+void check_network_temps(network_stats_t *network) {
+  network->temp_level = TEMP_NORMAL;
+
+  for (int i = 0; i < network->num_interfaces; i++) {
+    interface_stats_t *stats = &network->interfaces[i];
+
+    stats->temp = read_interface_temp(stats->name);
+    stats->speed = read_interface_speed(stats->name);
+    stats->temp_level = get_temp_level(stats->temp, find_temp_limits(stats->speed),
+                                       stats->temp_level);
+    if (stats->temp_level > network->temp_level) {
+      network->temp_level = stats->temp_level;
+    }
+
+    if (debug && !isnan(stats->temp)) {
+      printf("Network %s: %.1f °C at %d Mb/s, %s\n", stats->name, stats->temp,
+             stats->speed, temp_level_names[stats->temp_level]);
+    }
+  }
+}
+
 // Update disk LEDs based on utilization
 void update_disk_leds(disk_stats_t *disks, int num_disks) {
   for (int i = 0; i < num_disks; i++) {
@@ -501,7 +838,15 @@ void update_disk_leds(disk_stats_t *disks, int num_disks) {
 
 // Update network LED based on activity
 void update_network_led(network_stats_t *network) {
-  set_led(find_led("network"), network->is_active ? LED_WHITE : LED_OFF);
+  led_state_t state = network->is_active ? LED_WHITE : LED_OFF;
+
+  // Red for traffic when the card is hot, steady red when it is too hot
+  if (network->temp_level == TEMP_CRITICAL) {
+    state = LED_RED;
+  } else if (network->temp_level == TEMP_WARNING && network->is_active) {
+    state = LED_RED;
+  }
+  set_led(find_led("network"), state);
 
   if (debug) {
     if (network->is_active) {
@@ -523,7 +868,7 @@ int main(int argc, char *argv[]) {
   };
     
   network_stats_t network = {0};
-  double last_sample, next_sample, now;
+  double last_sample, next_sample, next_temp_check, now;
 
   debug = getenv("LEDS_DEBUG") && strcmp(getenv("LEDS_DEBUG"), "true") == 0;
   
@@ -536,6 +881,14 @@ int main(int argc, char *argv[]) {
     printf("Press Ctrl+C to exit\n\n");
   }
     
+  load_config(CONFIG_FILE);
+  if (debug) {
+    for (int i = 0; i < num_temp_limits; i++) {
+      printf("Network temperature limits from %d Mb/s: warning %.1f °C, critical %.1f °C\n",
+             temp_limits[i].speed, temp_limits[i].warning, temp_limits[i].critical);
+    }
+  }
+
   // Initialize I2C
   if (init_i2c() < 0) {
     fprintf(stderr, "Failed to initialize I2C\n");
@@ -549,6 +902,7 @@ int main(int argc, char *argv[]) {
   // Initialize disk stats (first read to establish baseline)
   last_sample = now_us();
   next_sample = last_sample + ACTIVITY_SAMPLE_INTERVAL;
+  next_temp_check = last_sample;
   read_disk_stats(disks, NUM_DISKS, 0);
   read_network_stats(&network);
 
@@ -581,6 +935,11 @@ int main(int argc, char *argv[]) {
         
     // Update LEDs
     update_disk_leds(disks, NUM_DISKS);
+    if (now >= next_temp_check) {
+      check_network_temps(&network);
+      next_temp_check = now + TEMP_CHECK_INTERVAL;
+    }
+
     update_network_led(&network);
     flush_leds();
         

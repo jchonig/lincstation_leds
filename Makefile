@@ -11,12 +11,12 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.0.
 all: lincstation_leds
 
 lincstation_leds: lincstation_leds.c
-	$(CC) $(CFLAGS) -o $@ $^ -li2c
+	$(CC) $(CFLAGS) -o $@ $^ -li2c -lm
 
 # Unit tests: compiles the daemon source in with a fake LED controller, so it
 # doesn't link against libi2c.
 tests/test_leds: tests/test_leds.c lincstation_leds.c
-	$(CC) $(CFLAGS) -o $@ tests/test_leds.c
+	$(CC) $(CFLAGS) -o $@ tests/test_leds.c -lm
 
 # Fast, no Docker/root/network needed -- safe to run on every commit (this is
 # what the pre-commit hook installed by `make install-hooks` runs). With no

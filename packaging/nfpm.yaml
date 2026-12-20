@@ -81,6 +81,13 @@ contents:
       mode: 0644
     packager: apk
 
+  # -- config file, all formats; upgrades keep local changes --
+  - src: contrib/lincstation_leds.conf
+    dst: /etc/lincstation_leds.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+
   # -- docs, all formats --
   - src: LICENSE
     dst: /usr/share/doc/lincstation_leds/LICENSE
