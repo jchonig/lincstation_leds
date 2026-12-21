@@ -138,7 +138,7 @@ static int debug = 0;
 
 // Sorted by speed. The defaults are provisional, see issue #5.
 static temp_limits_t temp_limits[MAX_TEMP_LIMITS] = {
-  {1000,  60.0,  70.0},
+  {1000,  60.0, 100.0},
   {10000, 90.0, 100.0}
 };
 static int num_temp_limits = 2;
