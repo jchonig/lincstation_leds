@@ -56,7 +56,7 @@ It sets the network card temperature limits, in °C, for each link speed:
 ```ini
 [1G]
 network_temp_warning = 60
-network_temp_critical = 70
+network_temp_critical = 100
 
 [10G]
 network_temp_warning = 90
@@ -65,7 +65,9 @@ network_temp_critical = 100
 
 These are the defaults, and they are provisional (see issue #5). Over
 `network_temp_warning` the network LED flashes red instead of white for
-traffic; over `network_temp_critical` it stays red. Each level clears 2 °C
+traffic; over `network_temp_critical` it stays red. The critical limit is
+the same at every speed: the card's firmware shuts the link down at 108 °C
+and brings it back at 80 °C. Each level clears 2 °C
 below its limit. The temperature is the highest of the card's sensors, read
 every 5 seconds.
 

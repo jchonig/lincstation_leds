@@ -267,7 +267,7 @@ static void test_parse_speed(void) {
 }
 
 static void reset_temp_limits(void) {
-  temp_limits[0] = (temp_limits_t){1000, 60.0, 70.0};
+  temp_limits[0] = (temp_limits_t){1000, 60.0, 100.0};
   temp_limits[1] = (temp_limits_t){10000, 90.0, 100.0};
   num_temp_limits = 2;
 }
@@ -283,8 +283,8 @@ static void test_config(void) {
   reset_temp_limits();
   CHECK(load_config("/nonexistent/lincstation_leds.conf") == 0);
   CHECK(find_temp_limits(100) == NULL);
-  check_limits(1000, 1000, 60, 70);
-  check_limits(5000, 1000, 60, 70);
+  check_limits(1000, 1000, 60, 100);
+  check_limits(5000, 1000, 60, 100);
   check_limits(10000, 10000, 90, 100);
   check_limits(25000, 10000, 90, 100);
 
@@ -312,7 +312,7 @@ static void test_config(void) {
   CHECK(load_config(config_path) == 5);
   CHECK(num_temp_limits == 3);
   CHECK(find_temp_limits(200) == NULL);
-  check_limits(1000, 1000, 60, 70);
+  check_limits(1000, 1000, 60, 100);
   check_limits(2500, 2500, 70, 80);
   check_limits(5000, 2500, 70, 80);
   check_limits(10000, 10000, 95, 100);
@@ -370,15 +370,19 @@ static void test_network_temps(void) {
   CHECK(network.interfaces[1].speed == -1);
   CHECK(network.temp_level == TEMP_NORMAL);
 
-  // The same temperature is over the 1G limits
+  // The same temperature is over the 1G warning limit
   write_net_file("eth0/speed", "1000\n");
   check_network_temps(&network);
-  CHECK(network.temp_level == TEMP_CRITICAL);
+  CHECK(network.temp_level == TEMP_WARNING);
 
   write_net_file("eth0/speed", "10000\n");
   write_net_file("eth0/device/hwmon/hwmon5/temp2_input", "95000\n");
   check_network_temps(&network);
   CHECK(network.temp_level == TEMP_WARNING);
+
+  write_net_file("eth0/device/hwmon/hwmon5/temp2_input", "101000\n");
+  check_network_temps(&network);
+  CHECK(network.temp_level == TEMP_CRITICAL);
 }
 
 static void test_network_led(void) {
