@@ -36,24 +36,24 @@ jobs:
     needs: [version, ci]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: lincstation_leds-deb
           merge-multiple: true
           path: dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: lincstation_leds-rpm
           merge-multiple: true
           path: dist
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: lincstation_leds-apk
           merge-multiple: true
           path: dist
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           name: lincstation_leds ${{ github.ref_name }}
           prerelease: ${{ needs.version.outputs.prerelease }}
@@ -76,22 +76,22 @@ jobs:
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.rpm' --dir assets/rpm --clobber || true
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir assets/apk --clobber || true
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: historical-deb, path: assets/deb, if-no-files-found: ignore }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: historical-rpm, path: assets/rpm, if-no-files-found: ignore }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: historical-apk, path: assets/apk, if-no-files-found: ignore }
 
   build-apt-repo:
     needs: collect-historical-assets
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: historical-deb, path: assets/deb }
       - name: Build APT repo
         id: apt-repo
-        uses: morph027/apt-repo-action@v3
+        uses: morph027/apt-repo-action@b891498be5731844ce362eec9c07e929fe68f4fa # v3
         with:
           repo-name: lincstation_leds
           scan-dir: assets/deb
@@ -109,7 +109,7 @@ jobs:
         run: |
           cp public/apt/gpg.key public/apt/lincstation-leds.asc
           gpg --dearmor < public/apt/gpg.key > public/apt/lincstation-leds.gpg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: repo-apt, path: public/apt }
 
   build-yum-repo:
@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     container: rockylinux:9
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: historical-rpm, path: assets/rpm }
       - name: Install repo tooling
         run: dnf install -y createrepo_c rpm-sign gnupg2
@@ -137,7 +137,7 @@ jobs:
           createrepo_c public/yum/
           gpg --batch --yes --detach-sign --armor public/yum/repodata/repomd.xml
           gpg --export --armor "$fingerprint" > public/yum/RPM-GPG-KEY-lincstation_leds
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: repo-yum, path: public/yum }
 
   build-apk-repo:
@@ -145,7 +145,7 @@ jobs:
     runs-on: ubuntu-latest
     container: alpine:latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: historical-apk, path: assets/apk }
       - name: Install signing tooling
         run: apk add --no-cache alpine-sdk abuild
@@ -179,18 +179,18 @@ jobs:
           apk index --allow-untrusted -o public/apk/x86_64/APKINDEX.tar.gz public/apk/x86_64/*.apk
           abuild-sign -k ~/.abuild/lincstation_leds.rsa public/apk/x86_64/APKINDEX.tar.gz
           cp ~/.abuild/lincstation_leds.rsa.pub public/apk/lincstation_leds.rsa.pub
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: repo-apk, path: public/apk }
 
   deploy-pages:
     needs: [build-apt-repo, build-yum-repo, build-apk-repo]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: repo-apt, path: public/apt }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: repo-yum, path: public/yum }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { name: repo-apk, path: public/apk }
       # peaceiris/actions-gh-pages replaces the whole gh-pages branch
       # contents with publish_dir on every deploy, so the landing page has
@@ -265,7 +265,7 @@ jobs:
           </html>
           HTML
       - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: public
@@ -290,7 +290,7 @@ jobs:
     runs-on: ubuntu-latest
     container: ${{ matrix.container }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Compute Pages base URL
         env:
           REPO: ${{ github.repository }}
