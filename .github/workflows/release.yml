@@ -37,17 +37,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: lincstation_leds-deb
           merge-multiple: true
           path: dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: lincstation_leds-rpm
           merge-multiple: true
           path: dist
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: lincstation_leds-apk
           merge-multiple: true
@@ -76,18 +76,18 @@ jobs:
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.rpm' --dir assets/rpm --clobber || true
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --dir assets/apk --clobber || true
           done
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: historical-deb, path: assets/deb, if-no-files-found: ignore }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: historical-rpm, path: assets/rpm, if-no-files-found: ignore }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: historical-apk, path: assets/apk, if-no-files-found: ignore }
 
   build-apt-repo:
     needs: collect-historical-assets
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: { name: historical-deb, path: assets/deb }
       - name: Build APT repo
         id: apt-repo
@@ -109,7 +109,7 @@ jobs:
         run: |
           cp public/apt/gpg.key public/apt/lincstation-leds.asc
           gpg --dearmor < public/apt/gpg.key > public/apt/lincstation-leds.gpg
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: repo-apt, path: public/apt }
 
   build-yum-repo:
@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     container: rockylinux:9
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: { name: historical-rpm, path: assets/rpm }
       - name: Install repo tooling
         run: dnf install -y createrepo_c rpm-sign gnupg2
@@ -137,7 +137,7 @@ jobs:
           createrepo_c public/yum/
           gpg --batch --yes --detach-sign --armor public/yum/repodata/repomd.xml
           gpg --export --armor "$fingerprint" > public/yum/RPM-GPG-KEY-lincstation_leds
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: repo-yum, path: public/yum }
 
   build-apk-repo:
@@ -145,7 +145,7 @@ jobs:
     runs-on: ubuntu-latest
     container: alpine:latest
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: { name: historical-apk, path: assets/apk }
       - name: Install signing tooling
         run: apk add --no-cache alpine-sdk abuild
@@ -179,18 +179,18 @@ jobs:
           apk index --allow-untrusted -o public/apk/x86_64/APKINDEX.tar.gz public/apk/x86_64/*.apk
           abuild-sign -k ~/.abuild/lincstation_leds.rsa public/apk/x86_64/APKINDEX.tar.gz
           cp ~/.abuild/lincstation_leds.rsa.pub public/apk/lincstation_leds.rsa.pub
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: repo-apk, path: public/apk }
 
   deploy-pages:
     needs: [build-apt-repo, build-yum-repo, build-apk-repo]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: { name: repo-apt, path: public/apt }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: { name: repo-yum, path: public/yum }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with: { name: repo-apk, path: public/apk }
       # peaceiris/actions-gh-pages replaces the whole gh-pages branch
       # contents with publish_dir on every deploy, so the landing page has
