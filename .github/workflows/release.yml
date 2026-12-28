@@ -91,7 +91,7 @@ jobs:
         with: { name: historical-deb, path: assets/deb }
       - name: Build APT repo
         id: apt-repo
-        uses: morph027/apt-repo-action@b891498be5731844ce362eec9c07e929fe68f4fa # v3
+        uses: morph027/apt-repo-action@38fb34edc6d4cb1d2d82bd9c42157e8411248017 # v4
         with:
           repo-name: lincstation_leds
           scan-dir: assets/deb
