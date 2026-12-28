@@ -5,7 +5,7 @@
 # dependency. Used by CI and by local `docker run ... make package-test-*`.
 set -eu
 
-NFPM_VERSION="${NFPM_VERSION:-2.47.0}"
+NFPM_VERSION="${NFPM_VERSION:-2.49.2}"
 URL="https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
 
 TMPDIR=$(mktemp -d)
